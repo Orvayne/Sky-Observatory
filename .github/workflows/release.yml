@@ -37,9 +37,18 @@ jobs:
           cache: gradle
 
       - name: Install Android NDK
+        shell: bash
         run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
-            --install "ndk;${{ env.NDK_VERSION }}"
+          set -euo pipefail
+
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+
+          if [[ ! -x "$sdkmanager" ]]; then
+            echo "::error::Android sdkmanager not found."
+            exit 1
+          fi
+
+          "$sdkmanager" --install "ndk;${NDK_VERSION}"
 
       - name: Validate release metadata
         id: metadata
@@ -56,7 +65,6 @@ jobs:
 
           version="${tag#v}"
 
-          # Ensure the tagged commit is already merged into master.
           git fetch origin \
             +refs/heads/master:refs/remotes/origin/master
 
@@ -66,7 +74,6 @@ jobs:
             exit 1
           fi
 
-          # Verify Gradle version and extract release notes.
           python3 - "$version" <<'PY'
           import re
           import sys
@@ -80,44 +87,84 @@ jobs:
           if not match:
               raise SystemExit("Could not find Gradle versionName.")
 
-          if match.group(1) != version:
+          gradle_version = match.group(1)
+
+          if gradle_version != version:
               raise SystemExit(
-                  f"Version mismatch: tag={version}, "
-                  f"Gradle={match.group(1)}"
+                  f"Version mismatch: tag={version}, Gradle={gradle_version}"
               )
 
           print(f"Verified application version: {version}")
 
-          changelog = Path("CHANGELOG.md").read_text()
+          changelog_path = Path("CHANGELOG.md")
+
+          if not changelog_path.is_file():
+              raise SystemExit("CHANGELOG.md not found.")
+
+          changelog = changelog_path.read_text()
+
           headings = list(
               re.finditer(r"(?m)^## \[([^\]]+)\].*$", changelog)
           )
 
-          for index, heading in enumerate(headings):
-              if heading.group(1) != version:
-                  continue
+          exact = [
+              heading for heading in headings
+              if heading.group(1) == version
+          ]
 
-              start = heading.end()
-              end = (
-                  headings[index + 1].start()
-                  if index + 1 < len(headings)
-                  else len(changelog)
-              )
+          candidates = exact or [
+              heading for heading in headings
+              if heading.group(1).startswith(version + "-")
+          ]
 
-              notes = changelog[start:end].strip()
+          if not candidates:
+              available = [
+                  heading.group(1) for heading in headings
+              ]
 
-              if not notes:
-                  raise SystemExit(
-                      f"CHANGELOG.md section [{version}] is empty."
-                  )
-
-              Path("release-notes.md").write_text(notes + "\n")
-              print(f"Extracted release notes for [{version}].")
-              break
-          else:
               raise SystemExit(
-                  f"CHANGELOG.md does not contain [{version}]."
+                  f"No CHANGELOG.md section found for [{version}]. "
+                  f"Available sections: {', '.join(available) or 'none'}"
               )
+
+          if len(candidates) > 1:
+              matches = [
+                  heading.group(1) for heading in candidates
+              ]
+
+              raise SystemExit(
+                  f"Ambiguous changelog sections for [{version}]: "
+                  f"{', '.join(matches)}. Add an exact [{version}] heading."
+              )
+
+          selected = candidates[0]
+          index = headings.index(selected)
+
+          start = selected.end()
+          end = (
+              headings[index + 1].start()
+              if index + 1 < len(headings)
+              else len(changelog)
+          )
+
+          notes = changelog[start:end].strip()
+
+          if not notes:
+              raise SystemExit(
+                  f"CHANGELOG.md section [{selected.group(1)}] is empty."
+              )
+
+          if selected.group(1) != version:
+              print(
+                  f"::warning::Using [{selected.group(1)}] "
+                  f"as release notes for [{version}]."
+              )
+
+          Path("release-notes.md").write_text(notes + "\n")
+
+          print(
+              f"Extracted release notes from [{selected.group(1)}]."
+          )
           PY
 
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -136,8 +183,6 @@ jobs:
           chmod +x ./gradlew
 
           if [[ ! -f gradle/wrapper/gradle-wrapper.jar ]]; then
-            echo "Bootstrapping Gradle wrapper."
-
             curl -fsSLo /tmp/gradle.zip \
               "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip"
 
@@ -150,7 +195,10 @@ jobs:
           fi
 
       - name: Build release APK
+        shell: bash
         run: |
+          set -euo pipefail
+
           ./gradlew \
             --no-daemon \
             :sky-observatory:assembleRelease \
@@ -164,6 +212,7 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          RELEASE_VERSION: ${{ steps.metadata.outputs.version }}
         run: |
           set -euo pipefail
 
@@ -194,10 +243,8 @@ jobs:
 
           source_apk="${apks[0]}"
 
-          # Check APK archive integrity.
           unzip -t "$source_apk"
 
-          # Locate Android build tools.
           build_tools="$(
             find "$ANDROID_HOME/build-tools" \
               -mindepth 1 \
@@ -221,14 +268,12 @@ jobs:
 
           mkdir -p dist
 
-          version="${{ steps.metadata.outputs.version }}"
           aligned_apk="dist/aligned.apk"
-          final_apk="dist/sky-observatory-v${version}.apk"
+          final_apk="dist/sky-observatory-v${RELEASE_VERSION}.apk"
           keystore="$RUNNER_TEMP/release-signing.jks"
 
           trap 'rm -f "$keystore" "$aligned_apk"' EXIT
 
-          # Decode keystore.
           printf '%s' "$KEYSTORE_BASE64" |
             base64 --decode > "$keystore"
 
@@ -239,19 +284,16 @@ jobs:
             exit 1
           fi
 
-          # Verify the key alias.
           keytool -list \
             -keystore "$keystore" \
             -storepass "$KEYSTORE_PASSWORD" \
             -alias "$KEY_ALIAS" >/dev/null
 
-          # Align APK before signing.
           "$build_tools/zipalign" \
             -f -v 4 \
             "$source_apk" \
             "$aligned_apk"
 
-          # Sign APK.
           "$build_tools/apksigner" sign \
             --ks "$keystore" \
             --ks-key-alias "$KEY_ALIAS" \
@@ -260,16 +302,13 @@ jobs:
             --out "$final_apk" \
             "$aligned_apk"
 
-          # Verify APK signature.
           "$build_tools/apksigner" verify \
             --verbose \
             --print-certs \
             "$final_apk"
 
-          # Verify final APK integrity.
           unzip -t "$final_apk"
 
-          # Verify native libraries.
           for abi in arm64-v8a x86_64; do
             entry="lib/$abi/libastro_bridge.so"
 
@@ -281,7 +320,6 @@ jobs:
             echo "PASS: $entry"
           done
 
-          # Generate SHA-256 checksum.
           (
             cd dist
             sha256sum "$(basename "$final_apk")" > SHA256SUMS.txt
@@ -293,6 +331,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           IS_PRERELEASE: ${{ steps.metadata.outputs.prerelease }}
+          APK_PATH: ${{ steps.signing.outputs.apk }}
         shell: bash
         run: |
           set -euo pipefail
@@ -304,6 +343,11 @@ jobs:
             exit 1
           fi
 
+          if [[ ! -f "$APK_PATH" || ! -f dist/SHA256SUMS.txt ]]; then
+            echo "::error::Release artifacts are missing."
+            exit 1
+          fi
+
           args=()
 
           if [[ "$IS_PRERELEASE" == "true" ]]; then
@@ -311,7 +355,7 @@ jobs:
           fi
 
           gh release create "$tag" \
-            "${{ steps.signing.outputs.apk }}" \
+            "$APK_PATH" \
             dist/SHA256SUMS.txt \
             --verify-tag \
             --title "Sky Observatory $tag" \
