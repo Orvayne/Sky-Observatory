@@ -42,6 +42,11 @@ final class StarPositionCalculator {
                 .build();
     }
 
+    /**
+     * Propagates a catalog position to the requested epoch without changing its
+     * ICRS/J2000 reference frame. Do not precess this result when classifying
+     * constellation membership against the catalog's J2000 boundary polygons.
+     */
     EquatorialCoordinates catalogCoordinatesAtEpoch(CelestialObject star, AstroTime time) {
         if (star == null || !star.isStar()) {
             throw new IllegalArgumentException("target must be a catalog star");
