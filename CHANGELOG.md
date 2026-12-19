@@ -69,6 +69,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - #152: Added a bright-star catalog and all 88 IAU constellations, including names, boundaries, and traditional line figures.
 
+- #154: Adds a release build workflow to verify APK integrity and native library packaging for both supported ABIs.
+
 ### Removed
 
 - #152: Removed screen-space collision culling so otherwise eligible star, constellation, and celestial-object labels remain visible when they overlap.
