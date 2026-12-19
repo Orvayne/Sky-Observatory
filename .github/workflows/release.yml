@@ -1,0 +1,319 @@
+name: Publish Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  JAVA_VERSION: "17"
+  NDK_VERSION: "27.2.12479018"
+  GRADLE_VERSION: "9.9.4"
+
+jobs:
+  release:
+    name: Build and publish Android release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Set up Java
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: gradle
+
+      - name: Install Android NDK
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            --install "ndk;${{ env.NDK_VERSION }}"
+
+      - name: Validate release metadata
+        id: metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          tag="$GITHUB_REF_NAME"
+
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid release tag: $tag"
+            exit 1
+          fi
+
+          version="${tag#v}"
+
+          # Ensure the tagged commit is already merged into master.
+          git fetch origin \
+            +refs/heads/master:refs/remotes/origin/master
+
+          if ! git merge-base --is-ancestor \
+            "$GITHUB_SHA" refs/remotes/origin/master; then
+            echo "::error::Release tag must point to a commit merged into master."
+            exit 1
+          fi
+
+          # Verify Gradle version and extract release notes.
+          python3 - "$version" <<'PY'
+          import re
+          import sys
+          from pathlib import Path
+
+          version = sys.argv[1]
+
+          gradle_file = Path("sky-observatory/build.gradle.kts").read_text()
+          match = re.search(r'versionName\s*=\s*"([^"]+)"', gradle_file)
+
+          if not match:
+              raise SystemExit("Could not find Gradle versionName.")
+
+          if match.group(1) != version:
+              raise SystemExit(
+                  f"Version mismatch: tag={version}, "
+                  f"Gradle={match.group(1)}"
+              )
+
+          print(f"Verified application version: {version}")
+
+          changelog = Path("CHANGELOG.md").read_text()
+          headings = list(
+              re.finditer(r"(?m)^## \[([^\]]+)\].*$", changelog)
+          )
+
+          for index, heading in enumerate(headings):
+              if heading.group(1) != version:
+                  continue
+
+              start = heading.end()
+              end = (
+                  headings[index + 1].start()
+                  if index + 1 < len(headings)
+                  else len(changelog)
+              )
+
+              notes = changelog[start:end].strip()
+
+              if not notes:
+                  raise SystemExit(
+                      f"CHANGELOG.md section [{version}] is empty."
+                  )
+
+              Path("release-notes.md").write_text(notes + "\n")
+              print(f"Extracted release notes for [{version}].")
+              break
+          else:
+              raise SystemExit(
+                  f"CHANGELOG.md does not contain [{version}]."
+              )
+          PY
+
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+          if [[ "$version" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Prepare Gradle wrapper
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          chmod +x ./gradlew
+
+          if [[ ! -f gradle/wrapper/gradle-wrapper.jar ]]; then
+            echo "Bootstrapping Gradle wrapper."
+
+            curl -fsSLo /tmp/gradle.zip \
+              "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip"
+
+            unzip -q /tmp/gradle.zip -d /tmp/gradle-bootstrap
+
+            /tmp/gradle-bootstrap/gradle-${GRADLE_VERSION}/bin/gradle \
+              wrapper \
+              --gradle-version "$GRADLE_VERSION" \
+              --distribution-type bin
+          fi
+
+      - name: Build release APK
+        run: |
+          ./gradlew \
+            --no-daemon \
+            :sky-observatory:assembleRelease \
+            --stacktrace
+
+      - name: Validate and sign APK
+        id: signing
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          for name in \
+            KEYSTORE_BASE64 \
+            KEYSTORE_PASSWORD \
+            KEY_ALIAS \
+            KEY_PASSWORD
+          do
+            if [[ -z "${!name:-}" ]]; then
+              echo "::error::Missing required secret: $name"
+              exit 1
+            fi
+          done
+
+          mapfile -t apks < <(
+            find sky-observatory/build/outputs/apk/release \
+              -maxdepth 1 \
+              -type f \
+              -name '*.apk' \
+              -print
+          )
+
+          if [[ "${#apks[@]}" -ne 1 ]]; then
+            echo "::error::Expected exactly one release APK."
+            exit 1
+          fi
+
+          source_apk="${apks[0]}"
+
+          # Check APK archive integrity.
+          unzip -t "$source_apk"
+
+          # Locate Android build tools.
+          build_tools="$(
+            find "$ANDROID_HOME/build-tools" \
+              -mindepth 1 \
+              -maxdepth 1 \
+              -type d |
+            sort -V |
+            tail -n 1
+          )"
+
+          if [[ -z "$build_tools" ]]; then
+            echo "::error::Android build-tools not found."
+            exit 1
+          fi
+
+          for tool in zipalign apksigner; do
+            if [[ ! -x "$build_tools/$tool" ]]; then
+              echo "::error::Missing Android tool: $tool"
+              exit 1
+            fi
+          done
+
+          mkdir -p dist
+
+          version="${{ steps.metadata.outputs.version }}"
+          aligned_apk="dist/aligned.apk"
+          final_apk="dist/sky-observatory-v${version}.apk"
+          keystore="$RUNNER_TEMP/release-signing.jks"
+
+          trap 'rm -f "$keystore" "$aligned_apk"' EXIT
+
+          # Decode keystore.
+          printf '%s' "$KEYSTORE_BASE64" |
+            base64 --decode > "$keystore"
+
+          chmod 600 "$keystore"
+
+          if [[ ! -s "$keystore" ]]; then
+            echo "::error::Decoded keystore is empty."
+            exit 1
+          fi
+
+          # Verify the key alias.
+          keytool -list \
+            -keystore "$keystore" \
+            -storepass "$KEYSTORE_PASSWORD" \
+            -alias "$KEY_ALIAS" >/dev/null
+
+          # Align APK before signing.
+          "$build_tools/zipalign" \
+            -f -v 4 \
+            "$source_apk" \
+            "$aligned_apk"
+
+          # Sign APK.
+          "$build_tools/apksigner" sign \
+            --ks "$keystore" \
+            --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:KEYSTORE_PASSWORD \
+            --key-pass env:KEY_PASSWORD \
+            --out "$final_apk" \
+            "$aligned_apk"
+
+          # Verify APK signature.
+          "$build_tools/apksigner" verify \
+            --verbose \
+            --print-certs \
+            "$final_apk"
+
+          # Verify final APK integrity.
+          unzip -t "$final_apk"
+
+          # Verify native libraries.
+          for abi in arm64-v8a x86_64; do
+            entry="lib/$abi/libastro_bridge.so"
+
+            if ! unzip -Z1 "$final_apk" | grep -Fxq "$entry"; then
+              echo "::error::Missing native library: $entry"
+              exit 1
+            fi
+
+            echo "PASS: $entry"
+          done
+
+          # Generate SHA-256 checksum.
+          (
+            cd dist
+            sha256sum "$(basename "$final_apk")" > SHA256SUMS.txt
+          )
+
+          echo "apk=$final_apk" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IS_PRERELEASE: ${{ steps.metadata.outputs.prerelease }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          tag="$GITHUB_REF_NAME"
+
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "::error::Release $tag already exists."
+            exit 1
+          fi
+
+          args=()
+
+          if [[ "$IS_PRERELEASE" == "true" ]]; then
+            args+=(--prerelease)
+          fi
+
+          gh release create "$tag" \
+            "${{ steps.signing.outputs.apk }}" \
+            dist/SHA256SUMS.txt \
+            --verify-tag \
+            --title "Sky Observatory $tag" \
+            --notes-file release-notes.md \
+            "${args[@]}"
