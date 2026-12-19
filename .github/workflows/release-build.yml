@@ -1,0 +1,95 @@
+name: Release Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - master
+      - 'release/**'
+      - 'fix/**'
+  pull_request:
+    branches:
+      - master
+      - 'release/**'
+
+concurrency:
+  group: release-build-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
+env:
+  JAVA_VERSION: "17"
+  NDK_VERSION: "27.2.12479018"
+  GRADLE_OPTS: "-Dorg.gradle.daemon=false -Dorg.gradle.jvmargs=-Xmx4g"
+
+jobs:
+  release-build:
+    name: Assemble and inspect release APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-java@v6
+        with:
+          java-version: ${{ env.JAVA_VERSION }}
+          distribution: temurin
+          cache: gradle
+
+      - name: Install Android NDK
+        run: |
+          echo "y" | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager \
+            "ndk;${{ env.NDK_VERSION }}"
+
+      - name: Prepare Gradle wrapper
+        run: |
+          chmod +x gradlew
+          JAR=gradle/wrapper/gradle-wrapper.jar
+          if [ ! -f "$JAR" ]; then
+            curl -fsSL -o /tmp/gradle-bin.zip \
+              "https://services.gradle.org/distributions/gradle-9.7.0-bin.zip"
+            unzip -q /tmp/gradle-bin.zip -d /tmp/gradle-install
+            /tmp/gradle-install/gradle-9.7.0/bin/gradle \
+              -p "$(pwd)" wrapper --gradle-version 9.7.0
+            rm -rf /tmp/gradle-install /tmp/gradle-bin.zip
+          fi
+
+      - name: Assemble release APK
+        run: ./gradlew :sky-observatory:assembleRelease --stacktrace
+
+      - name: Verify native libraries in release APK
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mapfile -t apks < <(
+            find sky-observatory/build/outputs/apk/release \
+              -maxdepth 1 -type f -name '*.apk' -print
+          )
+
+          if [ "${#apks[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one release APK, found ${#apks[@]}"
+            printf '%s\n' "${apks[@]}"
+            exit 1
+          fi
+
+          apk="${apks[0]}"
+          echo "Inspecting: $apk"
+          unzip -t "$apk"
+
+          for abi in arm64-v8a x86_64; do
+            entry="lib/$abi/libastro_bridge.so"
+            if ! unzip -Z1 "$apk" | grep -Fxq "$entry"; then
+              echo "::error::Missing native library: $entry"
+              exit 1
+            fi
+            echo "PASS: $entry"
+          done
+
+      - uses: actions/upload-artifact@v7
+        if: success()
+        with:
+          name: sky-observatory-release-apk
+          path: sky-observatory/build/outputs/apk/release/*.apk
+          retention-days: 14
