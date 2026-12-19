@@ -13,8 +13,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- #152: Draw the horizon before scene overlays so it cannot cover constellation, star, or celestial-object labels.
-
 - #115: Omitted equatorial coordinates when native results contain out-of-range right ascension or declination.
 
 - #116: Rejected NaN and infinite values in ephemeris result fields.
@@ -49,9 +47,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - #150: Track the initial touch using its actual pointer ID so subsequent motion events update the correct finger.
 
-### Changed
+- #152: Draw the horizon before scene overlays so it cannot cover constellation, star, or celestial-object labels.
 
-- #152: Updated celestial-grid coordinate transformations and introduced a dark planetarium palette.
+### Changed
 
 - #153: Locked the renderer Activity to portrait orientation, preventing automatic rotation into landscape.
 
@@ -61,13 +59,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - #146: Improved horizon circle visibility with a slightly thicker geometry-based ring.
 
-### Added
+- #152: Updated celestial-grid coordinate transformations and introduced a dark planetarium palette.
 
-- #152: Added a bright-star catalog and all 88 IAU constellations, including names, boundaries, and traditional line figures.
+### Added
 
 - #152: Added magnitude-based star rendering and constellation identification.
 
 - #136: Added catalog convenience factories for Mercury, Venus, Jupiter, Saturn, Uranus, and Neptune.
+
+- #152: Added a bright-star catalog and all 88 IAU constellations, including names, boundaries, and traditional line figures.
 
 ### Removed
 
