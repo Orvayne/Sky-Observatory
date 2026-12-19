@@ -83,7 +83,11 @@ public final class ConstellationCatalog {
         return Collections.unmodifiableList(result);
     }
 
-    /** Returns the first official boundary containing the supplied J2000 position, or null. */
+    /**
+     * Returns the first official boundary containing the supplied ICRS/J2000-frame
+     * position, or null. Coordinates may be propagated to another epoch, but must
+     * not be precessed to the equator of date before classification.
+     */
     public static Constellation identify(
             List<Constellation> constellations,
             double rightAscensionDegrees,

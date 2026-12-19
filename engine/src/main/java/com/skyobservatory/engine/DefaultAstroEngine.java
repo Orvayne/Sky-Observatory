@@ -132,12 +132,14 @@ final class DefaultAstroEngine implements AstroEngine {
 
             String constellationAbbreviation = null;
             if (target.isStar() && result.hasEquatorial()) {
-                EquatorialCoordinates catalogPosition =
+                // Boundary polygons are in the ICRS/J2000 frame. Use the
+                // proper-motion-propagated catalog position, not result's of-date coordinates.
+                EquatorialCoordinates catalogFramePosition =
                         starPositionCalculator.catalogCoordinatesAtEpoch(target, time);
                 Constellation constellation = ConstellationCatalog.identify(
                         constellations,
-                        catalogPosition.getRightAscensionDegrees(),
-                        catalogPosition.getDeclinationDegrees());
+                        catalogFramePosition.getRightAscensionDegrees(),
+                        catalogFramePosition.getDeclinationDegrees());
                 if (constellation != null) {
                     constellationAbbreviation = constellation.getAbbreviation();
                 }

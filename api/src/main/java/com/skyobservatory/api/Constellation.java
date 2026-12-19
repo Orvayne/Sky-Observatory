@@ -103,7 +103,11 @@ public final class Constellation {
     public List<List<EquatorialCoordinates>> getBoundaryPolygons() { return boundaryPolygons; }
     public List<List<EquatorialCoordinates>> getLineFigures() { return lineFigures; }
 
-    /** Tests whether an ICRS/J2000 position falls within this constellation's boundary. */
+    /**
+     * Tests whether a position in the ICRS/J2000 reference frame falls within
+     * this constellation's boundary. The coordinate epoch may differ from J2000;
+     * do not pass coordinates precessed to the equator of date.
+     */
     public boolean contains(double rightAscensionDegrees, double declinationDegrees) {
         if (!Double.isFinite(rightAscensionDegrees) || !Double.isFinite(declinationDegrees)
                 || declinationDegrees < -90.0 || declinationDegrees > 90.0) {
