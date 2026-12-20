@@ -7,9 +7,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
-## [Unreleased]
+## [0.2.0-alpha] - 2026-12-20
 
- The next release is scheduled for December 15, 2026
+This release improves device orientation, sky-view alignment, coordinate validation, and rendering stability, while adding initial loading feedback.
 
 ### Fixed
 
