@@ -358,6 +358,6 @@ jobs:
             "$APK_PATH" \
             dist/SHA256SUMS.txt \
             --verify-tag \
-            --title "Sky Observatory $tag" \
+            --title "$tag" \
             --notes-file release-notes.md \
             "${args[@]}"
